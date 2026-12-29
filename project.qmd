@@ -1,0 +1,672 @@
+---
+title: Your Life in Data
+author: Johan Stokes 
+format: revealjs
+---
+
+```{=html}
+<!--
+How this Deck is Organized
+
+Each part of the project starts with a title slide (a line beginning with
+a single #). Each lettered subpart gets two slides (lines beginning with ##):
+
+1. A results slide, titled with the subpart's letter and title, e.g.
+   "## B. Import". It shows your results only, as an explanatory display:
+   a plot, a table, or a few sentences. Its code cell has `echo: false`,
+   so the code runs but isn't shown. Show what the subpart's "On your
+   slide" line asks for; be ready to answer its numbered questions out loud.
+
+2. A code slide, titled the same with ": Code" added, e.g.
+   "## B. Import: Code". Its chunk has no code of its own. `ref.label`
+   points it at the results slide's code cell (by that cell's `label`), so it
+   shows that code without running it a second time. Leave these cell options
+   as they are.
+
+Subparts with no code (Part 1 A and F, Part 2 F) have a results slide only.
+
+Code slides are marked {.scrollable} so long code still fits. For data frame output, send the data frame through the `gt()` function in the `gt` package to make it display professionally. These slides are very customizable. To really polish them up, read the documentation: https://quarto.org/docs/presentations/revealjs/.
+-->
+```
+
+```{r}
+#| label: setup
+#| include: false
+library(tidyverse)   # dplyr, tidyr, readr, stringr, lubridate, purrr, ggplot2, forcats
+library(jsonlite)
+library(gt)
+
+# compact gt table that fits on a slide
+show_tbl <- function(df, size = 16) {
+  gt(df) |>
+    tab_options(table.font.size = px(size),
+                data_row.padding = px(2),
+                heading.title.font.size = px(size + 2),
+                heading.subtitle.font.size = px(size - 2))
+}
+
+# place several gt tables next to each other on one slide
+side_by_side <- function(...) {
+  htmltools::div(
+    style = "display:flex; gap:1.5em; align-items:flex-start;",
+    lapply(list(...), \(g) htmltools::div(as_raw_html(g)))
+  )
+}
+
+theme_set(theme_minimal(base_size = 16))
+```
+
+# Part 1: Staff YouTube Data
+
+## A. Predict
+
+My predictions from the **What We Did** tab, before opening any files:
+
+| Question | My prediction |
+|------------------------------------|------------------------------------|
+| **1.** How many watch records, and which videos? | **6:** Rosling ×2 (the stalled click + the reload), *Texas Sun* ×2 (full play + replay from the playlist), *Tú sí sabes quererme*, *Sinnerman*. The CLT video was only previewed in search, so I don't think it counts. |
+| **2.** How many search records? | **4:** `hans rosling 200 countries`, `3blue1brown central limit theorem`, `galton board`, `hasta la raíz` |
+| **3a.** Videos in `stat133`? | **4:** Rosling, *Texas Sun*, *Tú sí sabes quererme*, and *the Central Limit Theorem.  (4 save clicks)* |
+| **3b.** Channels in subscriptions? | **2:** 3Blue1Brown and Khruangbin |
+
+## B. Import {.smaller}
+
+```{r}
+#| label: p1-b
+#| echo: false
+yt <- "data-staff/YouTube and YouTube Music"
+
+yt_files <- tibble(file = list.files(yt, recursive = TRUE))
+
+watches  <- fromJSON(file.path(yt, "history/watch-history.json"))
+searches <- fromJSON(file.path(yt, "history/search-history.json"))
+
+playlists     <- read_csv(file.path(yt, "playlists/playlists.csv"))
+stat133       <- read_csv(file.path(yt, "playlists/stat133-videos.csv"))
+subscriptions <- read_csv(file.path(yt, "subscriptions/subscriptions.csv"))
+
+# which columns of watches are lists instead of simple vectors?
+list_cols <- names(watches)[map_lgl(watches, is.list)]
+
+side_by_side(
+  yt_files |>
+    show_tbl(15) |>
+    tab_header("Files in the export"),
+  watches |>
+    select(-all_of(list_cols)) |>
+    head() |>
+    show_tbl(13) |>
+    tab_header("First rows of watches",
+               subtitle = paste("List columns:", str_flatten_comma(list_cols)))
+)
+```
+
+- The export is 5 files: two JSON histories (watches and searches) and three CSVs (playlists and subscriptions). They're read with fromJSON() and read_csv() into watches, searches, playlists, and subscriptions.
+
+- One row represents **What one row represents:**
+
+  - **watches:** one recorded video watch
+
+  - **searches:** one search
+
+  - **playlists:** one playlist
+
+  - **stat133:** one video saved to that playlist
+
+  - **subscriptions:** one subscribed channel
+
+- **List columns:** subtitles, products, activityControls. **subtitles holds the channel.** Each element is a mini data frame with name (the channel name) and url (the channel link), one row per channel.
+
+- It's stored as a JSON instead of a CSV because the data is **nested**. One watch can contain a list of channels, products, and controls. A CSV is a flat grid with one value per cell, so lists don’t fit without repeating rows or cramming values together.
+
+## B. Import: Code {.scrollable}
+
+```{r}
+#| ref.label: p1-b
+#| eval: false
+#| echo: true
+```
+
+## C. Clean {.smaller}
+
+```{r}
+#| label: p1-c
+#| echo: false
+watches <- watches |>
+  unnest(subtitles, keep_empty = TRUE) |>          # adds name + url columns
+  rename(channel = name, channel_url = url) |>
+  mutate(
+    title    = str_remove(title, "^Watched "),
+    video_id = str_extract(titleUrl, "(?<=v=)[^&]+"),
+    artist   = str_split_i(title, " - ", 1),
+    song     = str_split_i(title, " - ", 2)
+  )
+
+searches <- searches |>
+  mutate(terms = str_extract(titleUrl, "(?<=search_query=).+"))
+
+side_by_side(
+  watches |>
+    select(title, channel, video_id, artist, song) |>
+    show_tbl(12) |>
+    tab_header("watches"),
+  searches |>
+    select(title, terms) |>
+    show_tbl(12) |>
+    tab_header("searches")
+)
+```
+
+I unnested the channel info, cleaned the titles, and pulled the video IDs and search terms out of the URLs using stringr and regular expressions
+
+- `unnest(subtitles)` adds two new columns: name (the channel name) and url (the channel link). I renamed name to channel
+
+- `str_remove(title, "^Watched ")` removes “Watched “ from the start of each title. The \^ means “only at the start.
+
+- `str_extract(titleUrl, "(?<=v=)[^&]+")` pulls the video ID, which is everything after v= up to any &.
+
+- The search terms are written differently in the URL in two ways:
+
+  - spaces become +
+
+  - í becomes %C3%AD
+
+  - This is because URLs can only contain basic ASCII characters. A space would break the URL, so browsers encode those characters.
+
+- Splitting artist and song at “ - “ goes wrong for the Rosling video. It’s a documentary, not a song, and its title has two “ - “, so “artist” ends up being the title, “song” is “The Joy of Stats,” and “BBC” gets dropped.
+
+## C. Clean: Code {.scrollable}
+
+```{r}
+#| ref.label: p1-c
+#| eval: false
+#| echo: true
+```
+
+## D. Check the Times
+
+```{r}
+#| label: p1-d
+#| echo: false
+watches <- watches |>
+  mutate(
+    time    = ymd_hms(time),                          # stored in UTC (the "Z")
+    pacific = with_tz(time, "America/Los_Angeles")
+  )
+
+what_we_did <- tribble(
+  ~video_id,     ~what_we_did,
+  "jbkSRLYSojo", "12:50:17 · reloaded Rosling, video started right away",
+  "Whe7MURlKLw", "13:15:31 · Texas Sun started (page opened 13:15:08, then Home Depot ad)",
+  "ABLT6hdgEek", "13:02:34 · opened Tú sí sabes quererme, started right away",
+  "4IACZdwwJI4", "13:09:25 · opened Sinnerman, started right away"
+)
+
+watches |>
+  left_join(what_we_did, by = "video_id") |>
+  arrange(pacific) |>
+  transmute(title,
+            recorded = format(pacific, "%H:%M:%S %Z"),
+            what_we_did) |>
+  show_tbl(15) |>
+  cols_label(title = "Title",
+             recorded = "Recorded (Pacific)",
+             what_we_did = "Matching action in What We Did")
+```
+
+I converted the times to date-times, switched them to Pacific time, and lined each watch up with the What We Did tab.
+
+- `ymd_hms()` converts the time. It’s recorded in UTC; the Z at the end of each timestamp stands for UTC.
+
+- `with_tz(time, "America/Los_Angeles")` shows the same moment on a Pacific clock (PDT = UTC−7). Every watch matches a time in What We Did.
+
+- YouTube records when the video itself starts. The one watch with an ad proves it:
+
+  - Texas Sun’s page opened and the ad started at 13:15:08
+
+  - the video started at 13:15:31, which is the time that was recorded
+
+  - it was paused at 13:16:35
+
+- I used `with_tz()` and not `force_tz()` because the moment was correct and only the time zone it was shown in was wrong. `force_tz()` would keep the UTC clock reading and move the event 7 hours.
+
+## D. Check the Times: Code {.scrollable}
+
+```{r}
+#| ref.label: p1-d
+#| eval: false
+#| echo: true
+```
+
+## E. Join
+
+```{r}
+#| label: p1-e
+#| echo: false
+saved_not_watched <- stat133 |>
+  anti_join(watches, by = c("Video ID" = "video_id"))
+
+watched_not_saved <- watches |>
+  anti_join(stat133, by = c("video_id" = "Video ID"))
+
+sub_join <- subscriptions |>
+  left_join(watches, by = c("Channel Title" = "channel")) |>
+  select(`Channel Title`, title)
+
+tibble(
+  check  = c("Saved to stat133 but never watched",
+             "Watched but never saved",
+             paste("Subscription:", sub_join$`Channel Title`)),
+  result = c(paste(saved_not_watched$`Video ID`,
+                   "(But what is the Central Limit Theorem?)"),
+             watched_not_saved$title,
+             coalesce(sub_join$title, "no matching watch"))
+) |>
+  show_tbl(18) |>
+  cols_label(check = "", result = "Result")
+```
+
+I joined the playlist and subscriptions to the watch history to see what matched and what didn’t.
+
+- Saved but never watched: the Central Limit Theorem video. It was saved from the ⋮ menu and only previewed.
+
+- Watched but never saved: Sinnerman.
+
+- `anti_join()` keeps the rows of the first table that have no match in the second, so switching the order gives the opposite answer.
+
+- Joining subscriptions to watches by channel name finds nothing. Texas Sun belongs to 3 channels, but the watch history only stores one of them, Dead Oceans, so it never matches the Khruangbin subscription.
+
+- 3Blue1Brown was the subscribed channel that was truly never watched. Its channel page was opened but nothing played, and the CLT video only previewed. Khruangbin was actually watched; the join just couldn’t see it.
+
+## E. Join: Code {.scrollable}
+
+```{r}
+#| ref.label: p1-e
+#| eval: false
+#| echo: true
+```
+
+## F. Compare to the Record {.smaller}
+
+Actions from **What We Did** that left **no trace** in these files:
+
+| Time | Action |
+|------------------------------------|------------------------------------|
+| 12:43 | First Rosling click: the page stalled and the video never started |
+| 12:56–13:00 | The **first, full play** of *Texas Sun*. Only the 13:15 replay was kept |
+| 12:55–13:15 | All 6 ads (Fancy Feast, Marriott Bonvoy, Arizona State, Ticketmaster, St. Jude + its skip, Home Depot) |
+| 12:43, 12:56 | **When** I subscribed (no timestamps), and that I picked Khruangbin out of 3 channels |
+| 13:02:42 | The **Like** on *Tú sí sabes quererme* |
+| 13:09:38, 13:16:35 | The pauses: *Sinnerman* at 0:13, *Texas Sun* at 1:04. No watch lengths or end times |
+| 13:09:51 | The silent preview of the Central Limit Theorem video |
+
+Comparing my predictions to the files showed that the watch history leaves out a lot of what actually happened.
+
+- I predicted 6 watches and there were only 4. Searches, the playlist, and subscriptions all matched.
+
+- What surprised me most was that the first full play of Texas Sun disappeared and only the short replay was kept. Re-watching a video replaces its earlier record instead of adding a new one.
+
+- Watch history only records the most recent time each video started playing. It doesn’t record:
+
+  - how long you watched (13 seconds counts the same as a full video)
+
+  - when you stopped
+
+  - ads, likes, previews, or extra channels
+
+- For Part 2, this means counting rows counts what the company logged, not everything I did. Repeats can be merged, undone actions disappear, and some actions are never logged, so my counts are a minimum.
+
+# Part 2: Your App, Your Data
+
+## A. Take Inventory {.smaller}
+
+```{r}
+#| label: p2-a
+#| echo: false
+ig_files <- tibble(file = list.files("data", recursive = TRUE))
+
+format_counts <- ig_files |>
+  mutate(format = case_when(
+    str_detect(file, regex("\\.json$", ignore_case = TRUE)) ~ "JSON",
+    str_detect(file, regex("\\.csv$", ignore_case = TRUE)) ~ "CSV",
+    str_detect(file, regex("\\.(jpe?g|png|heic|webp)$", ignore_case = TRUE)) ~ "Image",
+    str_detect(file, regex("\\.(mp4|mov)$", ignore_case = TRUE)) ~ "Video",
+    .default = "Other"
+  )) |>
+  count(format, sort = TRUE) |>
+  bind_rows(tibble(format = "Total", n = nrow(ig_files)))
+
+# Instagram saves text as UTF-8 bytes read as Latin-1, so emoji look like "ð\u009f..."
+fix_encoding <- function(x) {
+  y <- iconv(x, from = "UTF-8", to = "latin1")
+  Encoding(y) <- "UTF-8"
+  if_else(is.na(y), x, y)
+}
+
+# helpers that pull one field out of the nested label_values column
+get_label <- function(lv, which_label) {
+  v <- lv$value[lv$label %in% which_label]
+  if (length(v) == 0) NA_character_ else as.character(v[1])
+}
+get_owner <- function(lv) {
+  out <- tryCatch({
+    owner <- lv$dict[[which(lv$title == "Owner")[1]]]
+    info  <- owner$dict[[1]]
+    info$value[info$label == "Username"][1]
+  }, error = function(e) NA_character_)
+  if (length(out) == 0 || is.null(out)) NA_character_ else out
+}
+
+likes_path <- list.files("data", pattern = "liked_posts\\.json$",
+                         recursive = TRUE, full.names = TRUE)
+events <- fromJSON(likes_path, flatten = TRUE)
+
+events <- events |>
+  mutate(
+    owner   = map_chr(label_values, get_owner),
+    caption = fix_encoding(map_chr(label_values, get_label, "Caption")),
+    url     = map_chr(label_values, get_label, "URL")
+  )
+
+side_by_side(
+  format_counts |>
+    show_tbl(16) |>
+    tab_header("Files by format"),
+  events |>
+    select(timestamp, owner, caption) |>
+    # public version: hide whose posts these are
+    mutate(owner = "(hidden)", caption = "(hidden)") |>
+    head(5) |>
+    show_tbl(14) |>
+    tab_header("First rows of events (liked_posts.json)",
+               subtitle = paste(nrow(events), "likes ×", ncol(events), "columns"))
+)
+```
+
+I used Instagram. The export is 245 files: 181 JSON, 0 CSV, and 64 other (54 images and 10 videos). I counted them with `str_detect()` and regular expressions for each file extension.
+
+- The event log is `liked_posts.json`. One row represents one post I currently have liked.
+
+- Files I didn’t expect Instagram to keep:
+
+  - synced_contacts.json (my phone contacts)
+
+  - last_known_location.json and login_activity.json
+
+  - posts_viewed.json and videos_watched.json (what I looked at, not just liked)
+
+  - advertisers_using_your_activity_or_information.json
+
+  - interest_categories.json and locations_of_interest.json
+
+  - my autofill and payment info
+
+- `fromJSON()` gives 418 rows, but the post info is nested in a list column called label_values. I didn’t `unnest()` it, because that would grow the data to 2,480 rows (one row per field instead of one per like). Instead I used `map_chr()` with helper functions to pull out the owner and caption while keeping one row per like.
+
+- `events` has 418 rows and 7 columns:
+
+  - timestamp: when I liked the post, in Unix seconds
+
+  - owner: the username of the account that posted it
+
+  - caption: the post’s text
+
+## A. Take Inventory: Code {.scrollable}
+
+```{r}
+#| ref.label: p2-a
+#| eval: false
+#| echo: true
+```
+
+## B. When Did It Happen?
+
+```{r}
+#| label: p2-b
+#| echo: false
+events <- events |>
+  mutate(time = as_datetime(timestamp),                  # Unix seconds, in UTC
+         time = with_tz(time, "America/Los_Angeles"))    # same moment, Pacific clock
+
+# check: I liked Cal Football's "Honoring the past" post Friday Aug 28 around 10:30 pm
+cal_like <- events |>
+  filter(str_detect(caption, "Honoring the past")) |>
+  select(owner, time)
+
+log_start <- min(events$time)
+log_end   <- max(events$time)
+log_span  <- as.duration(interval(log_start, log_end))
+
+events |>
+  count(day = wday(time, label = TRUE, week_start = 1), hour = hour(time)) |>
+  complete(day, hour = 0:23, fill = list(n = 0)) |>
+  ggplot(aes(x = hour, y = day, fill = n)) +
+  geom_tile(color = "white") +
+  scale_x_continuous(breaks = seq(0, 21, 3),
+                     labels = c("12am", "3am", "6am", "9am",
+                                "12pm", "3pm", "6pm", "9pm")) +
+  scale_y_discrete(limits = rev) +
+  scale_fill_gradient(low = "#eef2fb", high = "#1d3f8f") +
+  labs(
+    title = "When I like posts on Instagram",
+    subtitle = paste0(format(log_start, "%b %d, %Y"), " – ",
+                      format(log_end, "%b %d, %Y"), "  ·  ",
+                      round(time_length(log_span, "days")), " days  ·  ",
+                      nrow(events), " likes  ·  Pacific time"),
+    x = "Hour of day", y = NULL, fill = "Likes"
+  ) +
+  theme(panel.grid = element_blank())
+```
+
+My timestamps are Unix time in seconds, so I converted them with `as_datetime()` and then switched them to Pacific time.
+
+- I checked against a like I remembered: Cal Football’s “Honoring the past” post, which I liked Friday Aug 28 around 10:30 PM. The raw data said Saturday 5:24 AM, which is 7 hours ahead, so it’s stored in UTC.
+
+- I used `with_tz()` because the moment was right and only the time zone it was shown in was wrong. `force_tz()` would have moved the like 7 hours.
+
+- My log starts Oct 14, 2025 and ends Oct 13, 2026, a span of about 364 days. Instagram only seems to keep about the last year of likes.
+
+- The heatmap shows I’m most active from late morning to early afternoon (peaking at 1 PM) and again around 7 PM. Sunday is my busiest day, Wednesday is my slowest, and I’m almost never on between 2 and 7 AM.
+
+- Without the time zone fix, everything would shift 7–8 hours later. My 1 PM peak would look like 8–9 PM, my 7 PM peak would land around 2–3 AM, and late-evening likes would fall on the wrong day.
+
+## B. When Did It Happen?: Code {.scrollable}
+
+```{r}
+#| ref.label: p2-b
+#| eval: false
+#| echo: true
+```
+
+## C. What Did You Do?
+
+```{r}
+#| label: p2-c
+#| echo: false
+# top 10 before cleaning
+top_raw <- events |>
+  count(owner, sort = TRUE) |>
+  slice_head(n = 10)
+
+# one organization can post from several accounts, so merge those,
+# and drop leading/trailing "_" and "." from usernames
+events <- events |>
+  mutate(owner_clean = case_when(
+    str_detect(owner, "^cal(_football|athletics|mbball|wbb_scout)$") ~ "Cal Athletics",
+    str_detect(owner, "^ka(berkeley|_eats_)$") ~ "KA Berkeley",
+    .default = str_remove_all(owner, "^[._]+|[._]+$")
+  ))
+
+top_clean <- events |>
+  count(owner_clean, sort = TRUE) |>
+  slice_head(n = 10) |>
+  # public version: hide personal usernames
+  mutate(owner_clean = if_else(owner_clean %in% c("KA Berkeley", "Cal Athletics"),
+                               owner_clean, paste("Account", row_number())))
+
+top_clean |>
+  ggplot(aes(x = n, y = fct_reorder(owner_clean, n))) +
+  geom_col(fill = "#1d3f8f") +
+  geom_text(aes(label = n), hjust = -0.3, size = 5) +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.08))) +
+  labs(title = "Accounts whose posts I like the most",
+       subtitle = "Top 10 after merging accounts that belong to the same organization",
+       x = "Number of liked posts", y = NULL) +
+  theme(panel.grid.major.y = element_blank())
+```
+
+I used the owner column (who posted what I liked) to see which accounts I like the most.
+
+- Before cleaning, my top accounts were mostly friends and family, plus kaberkeley (17). I've left personal usernames out of this public version.
+
+- The same thing gets recorded in different forms:
+
+  - one organization posts from several accounts (KA Berkeley posts as kaberkeley and ka_eats\_; Cal Athletics has 4 accounts)
+
+  - some usernames have extra \_ or . at the start or end
+
+- I cleaned this with `str_detect()` and regex to merge each organization’s accounts, and `str_remove_all()` to strip the extra characters.
+
+- After cleaning, KA Berkeley rises to 19 and ties for #1, and Cal Athletics enters the top 10 with 5, even though none of its accounts made it on their own.
+
+- 
+
+## C. What Did You Do?: Code {.scrollable}
+
+```{r}
+#| ref.label: p2-c
+#| eval: false
+#| echo: true
+```
+
+## D. Was I in Class?
+
+```{r}
+#| label: p2-d
+#| echo: false
+schedule <- read_csv("data/schedule.csv") # day, course, start, end (kept private)
+
+events <- events |>
+  mutate(day      = as.character(wday(time, label = TRUE)),
+         clock    = hour(time) + minute(time) / 60,
+         event_id = row_number())
+
+joined <- events |>
+  left_join(schedule, by = "day", relationship = "many-to-many")
+
+in_class <- joined |>
+  filter(clock >= start, clock <= end,
+         date(time) >= ymd("2026-08-26"),     # first day of Fall 2026 classes
+         date(time) <= ymd("2026-12-11"))     # last day of Fall 2026 classes
+
+semester_likes <- events |>
+  filter(date(time) >= ymd("2026-08-26")) |>
+  nrow()
+
+schedule |>
+  distinct(course) |>
+  left_join(in_class |>
+              group_by(course) |>
+              summarize(likes = n_distinct(event_id)),
+            by = "course") |>
+  mutate(likes = replace_na(likes, 0)) |>
+  arrange(desc(likes)) |>
+  bind_rows(tibble(course = "Any class (distinct likes)",
+                   likes  = n_distinct(in_class$event_id))) |>
+  show_tbl(20) |>
+  cols_label(course = "Course", likes = "Likes during class") |>
+  tab_header("Instagram likes during my Fall 2026 classes",
+             subtitle = paste0("Out of ", semester_likes,
+                               " likes since classes started on Aug 26"))
+```
+
+I made a schedule table with one row per class meeting and joined it to my likes by day of the week.
+
+- Each row has the day, course, and start and end time in hours (for example, 1:30 PM = 13.5).
+
+- The joined data has 825 rows compared to 418 likes. Each like gets paired with every class I have on that weekday: Mondays have 4 meetings, Wednesdays 3, Tuesdays, Thursdays and Fridays 2, and weekend likes stay as 1 row.
+
+- 8 distinct likes happened during class, out of 59 since the semester started. Econ 100A has the most (5), then Stat 133 (3).
+
+- This isn’t a perfectly fair test because...
+
+  - it overcounts, because it assumes I was in class every meeting (skipped classes and holidays still count)
+
+  - it undercounts, because likes are only one thing I do on Instagram and unliked posts disappear
+
+  - my data ends Oct 13, so it only covers about 7 weeks of the semester.
+
+## D. Was I in Class?: Code {.scrollable}
+
+```{r}
+#| ref.label: p2-d
+#| eval: false
+#| echo: true
+```
+
+## E. Your Question
+
+**Did my summer internship show up in what I like? How did the share of my likes that are sports posts change month to month?**
+
+```{r}
+#| label: p2-e
+#| echo: false
+#| fig-height: 4.2
+sports_accounts <- "^(nba|nfl|shams|sportscenter|foxsports|fifaworldcup|cal_football|calathletics|calmbball|calwbb_scout|saintmaryshoops|sundevilhoops|league\\.ready|usalaxreport|lukadoncic|erling|zlatan|m\\.olise|dougbaldwin31|swemnt|touchbackjt)$"
+sports_words <- regex("world ?cup|fifa|football|basketball|\\bnba\\b|\\bnfl\\b|\\bcfb\\b|soccer|hoop|gobears|ballislife",
+                      ignore_case = TRUE)
+
+monthly <- events |>
+  mutate(month  = floor_date(time, "month"),
+         sports = str_detect(owner, sports_accounts) |
+                  str_detect(coalesce(caption, ""), sports_words)) |>
+  group_by(month) |>
+  summarize(share = mean(sports), likes = n()) |>
+  mutate(world_cup = month(month) %in% 6:7 & year(month) == 2026)
+
+monthly |>
+  ggplot(aes(x = month, y = share, fill = world_cup)) +
+  geom_col(width = 2.2e6) +
+  geom_text(aes(label = paste0("n=", likes)), vjust = -0.4, size = 3.8) +
+  scale_fill_manual(values = c(`FALSE` = "grey65", `TRUE` = "#1d3f8f"),
+                    labels = c("Other months", "World Cup / my FOX Sports internship"),
+                    name = NULL) +
+  scale_y_continuous(labels = scales::percent,
+                     expand = expansion(mult = c(0, 0.15))) +
+  scale_x_datetime(date_breaks = "1 month", date_labels = "%b\n%y") +
+  labs(title = "Share of my Instagram likes that are sports posts, by month",
+       subtitle = "n = number of likes that month",
+       x = NULL, y = "Sports posts (% of likes)") +
+  theme(legend.position = "top", panel.grid.major.x = element_blank())
+```
+
+My question was whether summer internship for Fox Sports showed up in what I like on Instagram.
+
+- I labeled each like as sports or not using `str_detect()`, based on whether it came from a sports account or the caption mentioned sports.
+
+- I then grouped by month and took the mean, which gives the share of likes that were sports each month.
+
+- My sports share was 0% from January to April, rose to 12% in June, peaked at 17% in July (the World Cup final month), then dropped back to about 6–7% in August and September.
+
+- One limitation is that my keyword list decides what counts as sports, so it misses friends’ sports posts that don’t use those words. Likes also reflect what Instagram showed me, not just what I care about, and some months have very few likes.
+
+## E. Your Question: Code {.scrollable}
+
+```{r}
+#| ref.label: p2-e
+#| eval: false
+#| echo: true
+```
+
+## F. What Do They Know? {.smaller}
+
+**What Instagram could figure out about me from my likes alone:**
+
+- **My schedule:** the times of day and days of the week I'm usually on my phone.
+- **Who I'm close to:** the accounts I like most are friends, family, and groups I belong to.
+- **Where I am:** the local teams, clubs, and restaurants I like point to where I live.
+- **What I'm into:** sports (NBA, NFL, Cal, the World Cup) and music. My sports likes spiked in July 2026, when I was at FOX Sports.
+
+**Easiest one to get wrong:** *why* I liked something. A like can just mean I'm supporting a friend or scrolling on autopilot, not that I actually care about the topic. Same with the class join: a like during a class period *looks* like I was on my phone in class, but I could've been walking in late.
+
+**What I'd ask them to delete:** `synced_contacts.json` (my friends' phone numbers, which they never gave Instagram), `last_known_location.json`, `login_activity.json`, and my autofill and payment info. None of that is needed to show me posts.
